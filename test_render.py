@@ -22,3 +22,28 @@ class VideoTest(unittest.TestCase):
             self.assertIn("00:00:01,180 --> 00:00:02,360", video.with_suffix(".srt").read_text(encoding="utf8"))
             with self.assertRaises(ValueError):
                 render(text, video)
+
+
+class LayoutTest(unittest.TestCase):
+    def test_unbroken_word(self):
+        from layout import check_layout
+        with self.assertRaisesRegex(ValueError, r"\[2\]"):
+            check_layout(["Hello", "W"*74])
+
+    def test_multiple_batches(self):
+        from layout import check_layout
+        self.assertEqual(check_layout(["क्या आप तैयार हैं?"]*13), 15)
+
+    def test_check_never_calls_azure(self):
+        from unittest.mock import patch
+        with patch("render.speech") as synth:
+            render(Path(__file__).with_name("example.txt"), Path("unused.mp4"),
+                   azure=True, check=True)
+            synth.assert_not_called()
+
+    def test_no_markup(self):
+        with tempfile.TemporaryDirectory() as folder:
+            script = Path(folder)/"script.txt"
+            script.write_text("<i>Hidden</i>", encoding="utf8")
+            with self.assertRaisesRegex(ValueError, "plain captions"):
+                render(script, Path("unused.mp4"), check=True)

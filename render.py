@@ -1,5 +1,6 @@
 """Make a vertical narrated video from one caption per line."""
 import argparse, os, re, shutil, subprocess, tempfile, wave
+from layout import check_layout, stamp, subtitle_filter
 from pathlib import Path
 from urllib.request import Request, urlopen
 from xml.sax.saxutils import escape
@@ -21,19 +22,20 @@ def speech(line, path):
         path.write_bytes(response.read())
 
 
-def stamp(ms):
-    minutes, rem = divmod(ms, 60000)
-    return f"{minutes//60:02}:{minutes%60:02}:{rem//1000:02},{rem%1000:03}"
-
-
-def render(script, output, azure=False):
+def render(script, output, azure=False, check=False):
     lines = [s.strip() for s in script.read_text(encoding="utf-8-sig").splitlines() if s.strip()]
     if not lines or any(len(s)>85 for s in lines):
         raise ValueError("Use one or more short captions, up to 85 characters each")
-    if output.suffix.lower() != ".mp4" or output.exists() or output.with_suffix(".srt").exists():
+    if not check and (output.suffix.lower() != ".mp4" or output.exists() or output.with_suffix(".srt").exists()):
         raise ValueError("Choose a new MP4 and SRT file name")
     if not shutil.which("ffmpeg"):
         raise RuntimeError("Install FFmpeg with libass")
+    if any(any(c in line for c in ("{", "}", "<", ">", chr(92))) for line in lines):
+        raise ValueError("Use plain captions without markup, backslashes or braces")
+    size = check_layout(lines)
+    print(f"{len(lines)} captions fit at size {size}")
+    if check:
+        return
     with tempfile.TemporaryDirectory() as folder:
         root = Path(folder)
         cues = []
@@ -55,10 +57,9 @@ def render(script, output, azure=False):
                 cues.append(f"{i}\n{stamp(start//24)} --> {stamp(frames//24)}\n{line}\n\n")
         captions = root/"text.srt"
         captions.write_text("".join(cues), encoding="utf-8")
-        style = "FontName=Noto Sans Devanagari,FontSize=15,Bold=1,Alignment=5,Outline=0,Shadow=0,MarginL=14,MarginR=14"
         filters = ("drawbox=x=72:y=390:w=576:h=500:color=0x173356:t=fill,"
                    "drawbox=x=310:y=440:w=100:h=7:color=0x52EAC5:t=fill,"
-                   f"subtitles=text.srt:force_style='{style}',"
+                   f"{subtitle_filter(size)},"
                    f"drawbox=x=0:y=1240:w=720:h=8:color=0x254362:t=fill,"
                    f"drawbox=x=0:y=1240:w=720:h=8:color=0x52EAC5:t=fill:enable='gte(t,{frames/24000-0.18})'")
         subprocess.run(["ffmpeg","-v","error","-f","lavfi","-i","color=0x091B30:s=720x1280:r=25",
@@ -73,5 +74,6 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("script", type=Path)
     parser.add_argument("output", type=Path)
+    parser.add_argument("--check", action="store_true", help="Check layout only. Skip audio and Azure.")
     parser.add_argument("--azure", action="store_true", help="Send each line to Azure Speech for paid or free-tier synthesis")
     render(**vars(parser.parse_args()))
